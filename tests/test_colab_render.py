@@ -87,7 +87,7 @@ def colab(tmp_path):
 
 def test_a_queued_book_is_rendered_downloaded_and_the_vm_released(colab):
     base, audio, fake, w = colab
-    _part(audio / KEY, "part-0000", {"One fish.": 0.3}, speed=1.3)  # already here, from Drive
+    _part(audio / KEY, "part-0000", {"One fish.": 0.3}, speed=1.3)  # already here
     assert cr.queue(base, HASH, "Fish", "af_heart", 1.5, "L4", TEXTS + ["One fish."]) == 4
     assert cr.request(base, HASH)["speed"] == 1.3 and not cr.request(base, HASH)["done"]
     assert w.step()
@@ -115,17 +115,6 @@ def test_a_book_already_rendered_needs_no_vm(colab):
     cr.queue(base, HASH, "Fish", "af_heart", 1.0, "T4", TEXTS)
     assert not w.step()
     assert not [c for c in fake.calls if c[0] == "new"] and cr.request(base, HASH)["done"]
-
-
-def test_audio_the_drive_notebook_finished_is_copied_in_first(colab, tmp_path):
-    base, audio, fake, w = colab
-    drive = tmp_path / "drive"
-    _part(drive, "part-0000", {t: 0.3 for t in TEXTS[:3]}, speed=1.0)
-    _part(drive, "part-0001", {TEXTS[3]: 0.3}, speed=1.0)  # finished after the book was opened
-    cr.queue(base, HASH, "Fish", "af_heart", 1.0, "T4", TEXTS, drive)
-    assert not w.step()
-    assert not [c for c in fake.calls if c[0] == "new"] and cr.request(base, HASH)["done"]
-    assert (audio / KEY / "part-0001.json").exists()
 
 
 def test_a_vm_whose_start_was_cut_short_is_used_or_stopped(colab):
@@ -309,7 +298,7 @@ def test_colab_unreachable_is_retried_then_given_up(colab, monkeypatch):
 
 def test_prune_drops_parts_made_at_an_old_speed_once_redone(tmp_path):
     _part(tmp_path, "part-aaaaaa-0000", {"One fish.": 0.3, "Two fish.": 0.3}, speed=1.0)
-    _part(tmp_path, "part-0007", {"One fish.": 0.3}, speed=1.0)  # from Drive: left alone
+    _part(tmp_path, "part-0007", {"One fish.": 0.3}, speed=1.0)  # the old Drive notebook's: left alone
     _part(tmp_path, "part-bbbbbb-0000", {"One fish.": 0.3}, speed=1.3)
     assert cr.prune(tmp_path, 1.3) == 0  # "Two fish." isn't redone yet
     _part(tmp_path, "part-bbbbbb-0001", {"Two fish.": 0.3}, speed=1.3)

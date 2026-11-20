@@ -6,8 +6,8 @@ outlives the app; a lock keeps it to one. The watcher rents a VM (``colab new``)
 each queued book's sentences that have no audio here yet at its speed, and starts
 assets/kokoro_render.py in the background there (``run.sh`` installs Kokoro first). Every
 ``POLL`` seconds it downloads finished parts straight into the book's audio folder
-(audio_cache's format, named ``part-<run>-NNNN`` so they never collide with parts copied
-from Drive) and, once every book is done, releases the VM (``colab stop``). ``state.json``
+(audio_cache's format, named ``part-<run>-NNNN`` so they never collide with the old Drive
+notebook's ``part-NNNN``) and, once every book is done, releases the VM (``colab stop``). ``state.json``
 says how it is going, for the Render dialog; a ``stop`` file asks it to release the VM and
 drop the queue, and it leaves a ``failed`` file (the reason) when it gives up.
 
@@ -31,7 +31,7 @@ import time
 import traceback
 from pathlib import Path
 
-from .audio_cache import AudioCache, book_key, render_speed, sentence_key, sync
+from .audio_cache import AudioCache, book_key, render_speed, sentence_key
 
 POLL = 60  # seconds between looks at the VM
 MAX_FAILURES = 15  # Colab unreachable this many polls in a row: give up
@@ -263,10 +263,9 @@ def _read_json(path: Path):
 
 
 def queue(base: Path, file_hash: str, title: str, voice: str, speed: float, gpu: str, texts,
-          drive: Path | None = None, narrated: bool = False) -> int:
+          narrated: bool = False) -> int:
     """Ask for a book's sentences (in reading order) to be rendered; how many there are.
-    ``drive`` is where the old Drive notebook put the book's audio: what it finished is copied
-    in before working out what is left to render. ``narrated`` says the sentences are Claude's
+    Only those with no audio here yet are sent to Colab. ``narrated`` says the sentences are Claude's
     narration (narration.py), not the text as extracted, for the Render dialog to tell apart."""
     seen, sentences = set(), []
     for text in texts:
@@ -278,7 +277,7 @@ def queue(base: Path, file_hash: str, title: str, voice: str, speed: float, gpu:
     _write_json(base / "requests" / f"{key}.json", {
         "version": 1, "id": secrets.token_hex(4), "key": key, "hash": file_hash, "title": title,
         "voice": voice, "speed": render_speed(speed), "gpu": gpu, "sentences": sentences, "queued": time.time(),
-        "drive": str(drive) if drive else None, "narrated": narrated})
+        "narrated": narrated})
     (base / "failed").unlink(missing_ok=True)
     (base / "stop").unlink(missing_ok=True)
     return len(sentences)
@@ -356,7 +355,7 @@ def rendered_keys(folder: Path, speed: float) -> set[str]:
 
 def prune(folder: Path, speed: float) -> int:
     """Remove parts this renderer made at another speed whose sentences all have audio at
-    ``speed`` now; how many. (Parts copied from Drive are named part-NNNN and left alone.)"""
+    ``speed`` now; how many. (The old Drive notebook's parts, part-NNNN, are left alone.)"""
     have, removed = rendered_keys(folder, speed), 0
     for index in sorted(folder.glob("part-*-*.json")):
         items = (_read_json(index) or {}).get("items")
@@ -533,16 +532,8 @@ class Watcher:
         self.cli.exec(name, LAUNCH, SCRIPT=RENDER_SCRIPT.read_text(), RUN_SH=RUN_SH)
 
     def _todo(self, req: dict) -> list:
-        """The request's sentences with no audio here yet at its speed (after copying in what
-        the Drive notebook finished)."""
-        folder = self.audio / req["key"]
-        drive = Path(req["drive"]) if req.get("drive") else None
-        if drive and drive.is_dir():
-            try:
-                sync(drive, folder)
-            except OSError as e:
-                self.log(f"couldn't copy from {drive}: {e}")
-        have = rendered_keys(folder, req["speed"])
+        """The request's sentences with no audio here yet at its speed."""
+        have = rendered_keys(self.audio / req["key"], req["speed"])
         return [s for s in req["sentences"] if s[0] not in have]
 
     def _collect(self, name: str, key: str, remote: dict) -> None:

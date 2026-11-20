@@ -1,6 +1,5 @@
 """Rendering a book's read-aloud audio on Colab: queueing it for colab_render's watcher (which
-drives a Colab GPU through the colab CLI), showing how far it has got, and copying audio the old
-Drive notebook made into the app."""
+drives a Colab GPU through the colab CLI) and showing how far it has got."""
 
 from __future__ import annotations
 
@@ -13,20 +12,8 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QVBoxLayout
 
 from . import colab_render as cr
-from .audio_cache import AudioCache, book_key, render_speed, sync
+from .audio_cache import AudioCache, book_key, render_speed
 from .db import Database, data_dir
-
-# The shared Drive folder the old notebook rendered into; its audio is still copied in.
-FOLDER_SETTING = "tts_colab_folder"
-DEFAULT_FOLDER = Path.home() / "Google-Drive" / "study-reader-tts"
-
-
-def colab_folder(db: Database) -> Path:
-    return Path(db.get_setting(FOLDER_SETTING, str(DEFAULT_FOLDER)))
-
-
-def remote_audio(db: Database, file_hash: str) -> Path:
-    return colab_folder(db) / "books" / book_key(file_hash)
 
 
 def local_audio(file_hash: str) -> Path:
@@ -51,30 +38,6 @@ class _Task(QObject):
                 pass
 
         threading.Thread(target=go, daemon=True).start()
-
-
-class AudioSync(QObject):
-    """Copies a book's audio the Drive notebook finished into the app's data folder."""
-
-    synced = Signal(str, int)  # book hash, parts copied (-1: the copy failed)
-
-    def __init__(self, db: Database, parent=None):
-        super().__init__(parent)
-        self.db = db
-        self._tasks: list[_Task] = []
-
-    def start(self, file_hash: str) -> None:
-        task = _Task(self)
-        self._tasks.append(task)
-        src, dst = remote_audio(self.db, file_hash) / "audio", local_audio(file_hash)
-
-        def finish(copied, task=task):
-            self._tasks.remove(task)
-            self.synced.emit(file_hash, copied)
-
-        task.done.connect(finish)
-        task.failed.connect(lambda _e, task=task: finish(-1, task))
-        task.run(lambda: sync(src, dst))
 
 
 def book_sentences(path: str, progress=None, narrations: dict | None = None) -> list[str]:
@@ -129,9 +92,9 @@ class ColabRender(QObject):
         if not cr.watcher_running(self.base):
             cr.start_watcher(self.base)
 
-    def render(self, file_hash: str, title: str, voice: str, speed: float, gpu: str, texts, drive=None,
+    def render(self, file_hash: str, title: str, voice: str, speed: float, gpu: str, texts,
                narrated: bool = False) -> int:
-        n = cr.queue(self.base, file_hash, title, voice, speed, gpu, texts, drive, narrated)
+        n = cr.queue(self.base, file_hash, title, voice, speed, gpu, texts, narrated)
         self._ensure_watcher()
         self.changed.emit()
         return n
@@ -173,6 +136,7 @@ class RenderDialog(QDialog):
         self.db, self.book, self.voice, self.speed, self.colab = db, book, voice, speed, colab
         self.narrator = narrator
         self._narrating = False
+        self._collecting = ""  # what the status says while the sentences to send are put together
         self.setWindowTitle("Render audio on Colab")
         self.setMinimumWidth(560)
         col = QVBoxLayout(self)
@@ -208,7 +172,7 @@ class RenderDialog(QDialog):
         self.stop_btn.setToolTip("Release the Colab GPU and drop every book waiting to render (audio already here stays)")
         self.stop_btn.clicked.connect(self.stop)
         col.addWidget(buttons)
-        self.progress.connect(lambda p, n: self.status.setText(f"Reading the book for its sentences… page {p + 1} of {n}"))
+        self.progress.connect(lambda p, n: self.status.setText(f"{self._collecting} page {p + 1} of {n}"))
         colab.changed.connect(self.refresh)
         self.finished.connect(lambda: colab.changed.disconnect(self.refresh))
         if narrator:
@@ -402,11 +366,14 @@ class RenderDialog(QDialog):
 
         def queue(texts):
             self._busy(False)
-            self.colab.render(file_hash, title, voice, speed, gpu, texts, remote_audio(self.db, file_hash) / "audio",
-                              narrated=narrations is not None)
+            self.colab.render(file_hash, title, voice, speed, gpu, texts, narrated=narrations is not None)
             self.refresh()
 
-        self._busy(True, "Reading the book for its sentences…")
+        # With narrations the sentences are Claude's, split and matched to the page's words a
+        # page at a time; without, the book's text is read as extracted.
+        self._collecting = ("Getting Claude's narration ready to send…" if narrations is not None
+                            else "Reading the book for its sentences…")
+        self._busy(True, self._collecting)
         self._run(export, queue)
 
     def stop(self) -> None:

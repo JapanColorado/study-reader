@@ -33,7 +33,7 @@ from .nav import PAGES, NavRail
 from .notes import NotesPanel
 from .phone_sync_dialog import PhoneSync, PhoneSyncDialog
 from .read_aloud import ReadAloud
-from .render_dialog import AudioSync, ColabRender, RenderDialog, local_audio
+from .render_dialog import ColabRender, RenderDialog, local_audio
 from .reader_view import ReaderView
 from .practice_view import PracticePanel, VariantMaker
 from .theme import MODES, icon, theme
@@ -90,8 +90,6 @@ class MainWindow(QMainWindow):
         self.read_aloud.narrator.progress.connect(self._on_narration_progress)
         self.read_aloud.narrator.prepared.connect(self._on_narration_prepared)
         self.read_aloud.renderRequested.connect(self.render_on_colab)
-        self.audio_sync = AudioSync(self.db, self)  # audio the old Drive notebook rendered, copied here
-        self.audio_sync.synced.connect(self._on_audio_synced)
         self.colab = ColabRender(self)  # read-aloud audio rendered on a Colab GPU through the colab CLI
         self.colab.synced.connect(self._on_audio_synced)
         self.colab.resume()
@@ -813,7 +811,6 @@ class MainWindow(QMainWindow):
         finally:
             QApplication.restoreOverrideCursor()
         self.read_aloud.set_document(doc, local_audio(book["hash"]), book["hash"])
-        self.audio_sync.start(book["hash"])  # bring in any audio the Drive notebook has finished since
         self._on_page_changed(self.reader.current_page())
         self.chat.set_book(self.book_id)
         self.calc.set_book(self.book_id)

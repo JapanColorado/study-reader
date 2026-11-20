@@ -5,16 +5,14 @@ into ``audio/part-*.opus`` (Ogg Opus) plus ``part-*.json``, which maps each sent
 ``[speed, start sample, samples, tokens]``, and downloads the parts into the book's folder in
 the app's data folder, where ``AudioCache`` plays them, stretching the audio when the reading
 speed differs from the one it was rendered at (and, with skip silence on, shortening its
-silences: ``skip_silence``). Parts the old Drive notebook made
-(``part-NNNN``) are still copied from the shared Drive folder (``sync``)."""
+silences: ``skip_silence``). Parts named ``part-NNNN`` came from the Drive notebook that
+rendered books before colab_render did; they still play, and nothing changes them."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
-import re
-import shutil
 from collections import OrderedDict
 from pathlib import Path
 
@@ -47,55 +45,6 @@ def sentence_key(voice: str, text: str) -> str:
 def render_speed(speed: float) -> float:
     """The speed to make audio at for reading at ``speed`` (faster is stretched)."""
     return round(min(speed, NATIVE_SPEED), 2)
-
-
-def _drive_parts(folder: Path) -> list[Path]:
-    return sorted(p for p in folder.glob("part-*.json") if re.fullmatch(r"part-\d+\.json", p.name))
-
-
-def sync(src: Path, dst: Path) -> int:
-    """Copy parts the Drive notebook rendered that are new or changed from the shared folder,
-    and drop the ones removed there; how many changed. Only its parts (part-NNNN) are touched,
-    not the ones colab_render downloads. Each part's audio is copied before its index (and, when
-    the audio changed, the old index removed first), so an index never points into audio that
-    isn't its own or isn't all there."""
-    if not src.is_dir():
-        return 0
-    dst.mkdir(parents=True, exist_ok=True)
-    copied = 0
-    for index in _drive_parts(dst):
-        if not (src / index.name).exists():
-            index.unlink()
-            index.with_suffix(".opus").unlink(missing_ok=True)
-            copied += 1
-    for index in _drive_parts(src):
-        audio = index.with_suffix(".opus")
-        if not audio.exists():
-            continue
-        if not _same(audio, dst / audio.name):
-            # The index here points into the audio being replaced: removed first, so it
-            # never points into the new audio before its own index is here.
-            (dst / index.name).unlink(missing_ok=True)
-            _copy(audio, dst / audio.name)
-        if not _same(index, dst / index.name):
-            _copy(index, dst / index.name)
-            copied += 1
-    return copied
-
-
-def _same(src: Path, target: Path) -> bool:
-    """Whether ``target`` is already a copy of ``src``."""
-    try:
-        st, have = src.stat(), target.stat()
-    except OSError:
-        return False
-    return have.st_size == st.st_size and have.st_mtime >= st.st_mtime
-
-
-def _copy(src: Path, target: Path) -> None:
-    tmp = target.with_name(target.name + ".tmp")
-    shutil.copyfile(src, tmp)
-    os.replace(tmp, target)
 
 
 class AudioCache:

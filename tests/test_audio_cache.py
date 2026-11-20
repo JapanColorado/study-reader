@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from study_reader.audio_cache import RATE, AudioCache, render_speed, sentence_key, skip_silence, stretch, sync
+from study_reader.audio_cache import RATE, AudioCache, render_speed, sentence_key, skip_silence, stretch
 
 
 
@@ -46,46 +46,6 @@ def test_cached_sentences_play_at_any_speed(tmp_path):
     assert len(second) == RATE
     assert cache.get("af_heart", "Never rendered.", 1.2) is None
     assert AudioCache(tmp_path / "nothing").get("af_heart", "It wobbles.", 1.0) is None
-
-
-def test_sync_copies_new_parts_and_skips_unfinished_ones(tmp_path):
-    src, dst = tmp_path / "drive", tmp_path / "local"
-    _part(src, "part-0000", {"One fish.": 0.5})
-    (src / "part-0001.json").write_text("{}")  # its audio hasn't arrived yet
-    assert sync(src, dst) == 1 and sorted(p.name for p in dst.iterdir()) == ["part-0000.json", "part-0000.opus"]
-    assert sync(src, dst) == 0
-    _part(src, "part-0001", {"Two fish.": 0.5})
-    assert sync(src, dst) == 1 and len(AudioCache(dst)) == 2
-    assert sync(tmp_path / "absent", dst) == 0
-    (src / "part-0000.json").unlink()  # the notebook removed a part made at an old speed
-    (src / "part-0000.opus").unlink()
-    assert sync(src, dst) == 1 and sorted(p.name for p in dst.iterdir()) == ["part-0001.json", "part-0001.opus"]
-    _part(dst, "part-a1b2c3-0000", {"Red fish.": 0.5})  # downloaded from a Colab VM, not on Drive
-    assert sync(src, dst) == 0 and (dst / "part-a1b2c3-0000.json").exists()
-
-
-def test_sync_removes_an_index_before_replacing_its_audio(tmp_path, monkeypatch):
-    import os
-    import shutil
-
-    from study_reader import audio_cache
-
-    src, dst = tmp_path / "drive", tmp_path / "local"
-    _part(src, "part-0000", {"One fish.": 0.5})
-    sync(src, dst)
-    _part(src, "part-0000", {"Two fish.": 0.4, "One fish.": 0.5})  # the notebook made it again
-    for f in src.iterdir():
-        os.utime(f, (f.stat().st_mtime + 10,) * 2)
-    seen, real = [], shutil.copyfile
-
-    def copyfile(a, b):
-        if str(a).endswith(".opus"):
-            seen.append((dst / "part-0000.json").exists())
-        return real(a, b)
-
-    monkeypatch.setattr(audio_cache.shutil, "copyfile", copyfile)
-    assert sync(src, dst) == 1 and seen == [False]  # no old index pointing into the new audio
-    assert AudioCache(dst).has("af_heart", "Two fish.")
 
 
 def test_a_cache_takes_in_only_the_parts_that_changed(tmp_path, monkeypatch):
