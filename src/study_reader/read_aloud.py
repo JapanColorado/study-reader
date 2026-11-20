@@ -6,7 +6,7 @@ from __future__ import annotations
 import time
 from collections.abc import Iterator
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import SLOT, QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QSlider, QToolButton
 
 from . import narration, tts_engines
@@ -20,7 +20,32 @@ from .tts_engines import MAX_SPEED, MIN_SPEED, Engine, kokoro_missing
 
 REPLAY_AFTER = 2.0  # s into a sentence after which "previous" replays it instead
 SPEED_DEBOUNCE_MS = 400
+STATUS_MS = 8000  # a passing remark stays in the bar this long
 UID_SPAN = 1 << 20  # uids of one reading; a new reading starts past them
+
+
+class SleepWatch(QObject):
+    """Says when the computer is about to sleep (logind's PrepareForSleep), so reading pauses
+    instead of carrying on aloud when the laptop is opened again."""
+
+    sleeping = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        try:
+            from PySide6.QtDBus import QDBusConnection
+
+            bus = QDBusConnection.systemBus()
+            self.watching = bus.isConnected() and bus.connect(
+                "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
+                "PrepareForSleep", self, SLOT("_on_sleep(bool)"))
+        except Exception:  # no D-Bus here: reading just isn't paused for sleep
+            self.watching = False
+
+    @Slot(bool)
+    def _on_sleep(self, going: bool) -> None:
+        if going:  # (False is the wake-up)
+            self.sleeping.emit()
 
 
 class Narrator(QObject):
@@ -71,6 +96,7 @@ class Narrator(QObject):
         """Narrate every page that isn't yet."""
         if self.text is None or self.preparing:
             return
+        self.text.retry()  # pages Claude failed on earlier get another go
         self._todo, self._seen, self._fails = iter(range(self.text.book.doc.page_count)), 0, 0
         self.gave_up = False
         self._timer.start()
@@ -115,11 +141,15 @@ class Narrator(QObject):
             return
         self.text.fail(page)
         self._fails += 1
-        if self.preparing and self._fails >= self.GIVE_UP:
+        giving_up = self.preparing and self._fails >= self.GIVE_UP
+        if giving_up:
             self.gave_up = True
-            self.stop_preparing()
-        self._after(page)
+            self._todo = None
+            self._timer.stop()
+        self._after(page)  # first, so reading waiting on this page isn't held up by what follows
         self.failed.emit(message)
+        if giving_up:
+            self.prepared.emit(False)  # (the window says so in a box)
 
     def _after(self, page: int) -> None:
         self.ready.emit(page)
@@ -162,10 +192,11 @@ class ReadAloud(QObject):
         self._speed_timer.timeout.connect(self._apply_speed)
         self.bar = ReadAloudBar(self)
         reader.speechClicked.connect(self.jump_to)
+        self.sleep_watch = SleepWatch(self)
+        self.sleep_watch.sleeping.connect(self.pause)
         if self.narrator is not None:
             self.narrator.ready.connect(self._on_narration)
-            self.narrator.failed.connect(
-                lambda why: self.active and self.bar.set_status(f"No narration for a page ({why}); reading it as it is."))
+            self.narrator.failed.connect(self._on_narration_failed)
 
     # -- the engine ---------------------------------------------------------------------
     @property
@@ -373,6 +404,7 @@ class ReadAloud(QObject):
                 return
             self._end_reply()
             self.reader.clear_speech()
+            self._wait(False)  # (before the status below, which it would clear)
             self._reply = (transcript, message_id)
             self.bar.set_status("Reading the reply")
             self._begin(items, None)
@@ -406,6 +438,13 @@ class ReadAloud(QObject):
     def _on_narration(self, _page: int) -> None:
         if self.active and self._waiting:
             self._feed()
+
+    def _on_narration_failed(self, why: str) -> None:
+        if not self.active or self._reply:
+            return
+        text = f"No narration for a page ({why}); reading it as it is."
+        self.bar.set_status(text)
+        QTimer.singleShot(STATUS_MS, self, lambda: self.bar.status.text() == text and self.bar.set_status(""))
 
     def _wait(self, on: bool) -> None:
         if on != self._waiting:

@@ -557,3 +557,62 @@ def test_kokoro_moves_to_a_new_default_output(monkeypatch):
     gen = engine._gen
     engine._outputs_changed()
     assert moved and stopped and engine._sink is None and engine._gen == gen + 1
+
+
+def test_kokoro_never_starts_its_sink_while_paused(monkeypatch):
+    """A sink suspended as it starts plays anyway, so a paused reading queued again (the output
+    changed as the laptop woke) would be heard: the sink waits for resume."""
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6 import QtMultimedia
+    from PySide6.QtCore import QObject
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    calls = []
+
+    class Sink(QObject):
+        def __init__(self, device, fmt, parent=None):
+            super().__init__(parent)
+            self.stateChanged = SimpleNamespace(connect=lambda f: None)
+
+        def setBufferSize(self, n): pass
+        def start(self, dev): calls.append("start")
+        def suspend(self): calls.append("suspend")
+        def resume(self): calls.append("resume")
+        def stop(self): calls.append("stop")
+
+    class Devices:
+        def __init__(self, parent=None):
+            self.audioOutputsChanged = SimpleNamespace(connect=lambda f: None)
+
+        @staticmethod
+        def defaultAudioOutput():
+            return SimpleNamespace(isNull=lambda: False, isFormatSupported=lambda fmt: True, id=lambda: b"speakers")
+
+    monkeypatch.setattr(QtMultimedia, "QAudioSink", Sink)
+    monkeypatch.setattr(QtMultimedia, "QMediaDevices", Devices)
+    engine = tts_engines.KokoroEngine()
+    engine.pause()
+    assert engine._ensure_sink() and calls == []  # made, not started
+    engine.pause()
+    assert calls == []
+    engine.resume()
+    assert calls == ["start"]
+    engine.pause()
+    engine.resume()
+    assert calls == ["start", "suspend", "resume"]
+    engine._drop_sink()
+    assert engine._ensure_sink() and calls[-1] == "start"  # not paused: started at once
+    engine._drop_sink()
+
+
+def test_reading_pauses_when_the_computer_goes_to_sleep(reading):
+    ctl = reading.ctl
+    ctl.start_from_view()
+    (engine,) = reading.engines
+    ctl.sleep_watch._on_sleep(False)  # waking up: nothing
+    assert not engine.is_paused()
+    ctl.sleep_watch._on_sleep(True)
+    assert engine.is_paused() and ctl.active
+    ctl.sleep_watch._on_sleep(False)
+    assert engine.is_paused()  # still paused when the laptop is opened again

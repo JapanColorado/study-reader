@@ -106,6 +106,7 @@ divided word). At most one item starts with "{CARRY}" and at most one ends with 
 
 _ITEM = re.compile(r"^\s*\[?\s*(\d[\d\s,\-–]*?)\s*\]?\s*\|\s*(.*\S)\s*$")
 _MARKUP = re.compile(r"\*\*|__|`|^#+\s*")
+_CAPTION = re.compile(r"(?:Figure|Table|Listing|Algorithm|Plate|Exhibit|Chart)\s+[\dA-Z]", re.I)
 
 
 @dataclass
@@ -123,6 +124,7 @@ class _Listing:
     text: str  # the numbered lines, as sent
     words: list[list[int]]  # each listed line's words, as indices into Document.words(page)
     key: str
+    lines: list = field(default_factory=list)  # the listed lines themselves (document.Line)
 
     @property
     def readable(self) -> bool:
@@ -226,16 +228,17 @@ class NarratedText:
                     if _inside(w, lines[k]):
                         owned[k].append(i)
                         break
-            rows, kept = [], []
+            rows, kept, listed = [], [], []
             for k, ln in enumerate(lines):
                 text = " ".join(_line_text(ln).split())
                 if not text or (owned[k] and all(i in furniture for i in owned[k])):
                     continue
                 kept.append(owned[k])
+                listed.append(ln)
                 rows.append(f"{len(kept)} @{round(100 * ln.x0 / width)},{round(100 * ln.y0 / height)}| {text}")
             text = "\n".join(rows)
             key = hashlib.sha1(f"{VERSION}\n{text}".encode()).hexdigest()[:16]
-            self._listings[page] = _Listing(text, kept, key)
+            self._listings[page] = _Listing(text, kept, key, listed)
         return self._listings[page]
 
     def key(self, page: int) -> str:
@@ -266,11 +269,18 @@ class NarratedText:
             self.fail(page)
             return False
         self.texts[page] = (key, reply)
+        self.failed.discard(page)
         self._scripts.pop(page, None)
         return True
 
     def fail(self, page: int) -> None:
         self.failed.add(page)
+
+    def retry(self) -> None:
+        """Forget which pages failed, so they are asked for again."""
+        for page in self.failed:
+            self._scripts.pop(page, None)
+        self.failed.clear()
 
     def script(self, page: int, ask: bool = True) -> Script | None:
         """The page's sentences; None while its narration is still to come (asked for now)."""
@@ -318,11 +328,15 @@ class NarratedText:
                 parts.append((nums, text, cont, carry))
         # The sentence from the previous page comes first, the one going on to the next last.
         parts.sort(key=lambda p: (not p[2], p[3]))
+        headings = self._heading_rows(page)
         merged: list[tuple] = []
         for part in parts:
             prev = merged[-1] if merged else None
-            # A sentence left unfinished by one item and picked up by the next (a column break).
-            if prev and not prev[3] and not _END.search(prev[1]) and prev[1][-1] not in ":;" and part[1][0].islower():
+            # A sentence left unfinished by one item and picked up by the next (a column break),
+            # which a heading or a caption without a full stop is not.
+            if (prev and not prev[3] and not _END.search(prev[1]) and prev[1][-1] not in ":;"
+                    and part[1][0].islower() and not _CAPTION.match(prev[1])
+                    and not (prev[0] and all(k in headings for k in prev[0]))):
                 divided = prev[1].endswith("-") and prev[1][-2:-1].isalpha()
                 text = prev[1][:-1] + part[1] if divided else f"{prev[1]} {part[1]}"
                 merged[-1] = (prev[0] + part[0], text, prev[2], part[3])
@@ -351,6 +365,11 @@ class NarratedText:
             if n == 0 and first == 0:
                 script.continues = cont
         return script
+
+    def _heading_rows(self, page: int) -> set[int]:
+        """The numbers of the listed lines that are set as headings."""
+        big = {id(ln) for ln in self.book._heading_lines(page)}
+        return {n for n, ln in enumerate(self._listing(page).lines, 1) if id(ln) in big}
 
     def _sentence(self, script: Script, page: int, said: list[str], spans: list[tuple[int, int]],
                   src: list[int], words: list) -> None:
@@ -405,8 +424,10 @@ class NarratedText:
 
     def _carried_into(self, page: int) -> Script | None:
         """The previous page's script, if its last sentence ends on this page and is here already."""
+        if not 0 < page < self.book.doc.page_count:
+            return None
         script = self.script(page, ask=False)
-        prev = self.script(page - 1, ask=False) if page > 0 and script and script.items else None
+        prev = self.script(page - 1, ask=False) if script and script.items else None
         return prev if prev and prev.carries and prev.items else None
 
     def _run(self, page: int, k: int) -> Iterator[Utterance]:
@@ -443,10 +464,13 @@ class NarratedText:
                 return None
             k = len(script.items)
         script = self.script(page)
+        if script is None or not script.items:
+            return None
+        k = min(k, len(script.items))  # the page may have been narrated since ``u`` was said
         if k - 1 == 0 and (prev := self._carried_into(page)):
             return _join(prev.items[-1], script.items[0])
         v = script.items[k - 1]
-        if k == len(script.items) and script.carries:
+        if k == len(script.items) and script.carries and page + 1 < self.book.doc.page_count:
             nxt = self.script(page + 1, ask=False)
             if nxt and nxt.items:
                 return _join(v, nxt.items[0])

@@ -397,6 +397,7 @@ class KokoroEngine(Engine):
         self._watch = QTimer(self, interval=1000)  # notices the process dying
         self._watch.timeout.connect(self._check_alive)
         self._devices = None  # QMediaDevices, made with the sink
+        self._playing = False  # the sink has been started (it isn't while paused)
         self._device_id = b""
 
     def voices(self) -> list[tuple[str, str]]:
@@ -482,11 +483,18 @@ class KokoroEngine(Engine):
         self._sink.stateChanged.connect(self._sink_state)
         self._dev = _PcmDevice(self._pcm, self)
         self._dev.open(QIODevice.OpenModeFlag.ReadOnly)
-        self._sink.start(self._dev)
-        if self._paused:
-            self._sink.suspend()
-        self._timer.start()
+        self._playing = False
+        if not self._paused:
+            self._play()
         return True
+
+    def _play(self) -> None:
+        """Start the sink. Never while paused: a sink suspended as it starts plays anyway
+        (the stream isn't there to cork yet), so a paused reading that had to be queued again
+        (the output changed as the laptop woke, a skipped sentence) would be heard."""
+        self._playing = True
+        self._sink.start(self._dev)
+        self._timer.start()
 
     def _outputs_changed(self) -> None:
         """Move to the new default output: the next sentence made gets a sink there."""
@@ -575,13 +583,15 @@ class KokoroEngine(Engine):
 
     def pause(self) -> None:
         self._paused = True
-        if self._sink is not None:
+        if self._sink is not None and self._playing:
             self._sink.suspend()
 
     def resume(self) -> None:
         self._paused = False
-        if self._sink is not None:
+        if self._sink is not None and self._playing:
             self._sink.resume()
+        elif self._sink is not None:
+            self._play()
 
     def is_paused(self) -> bool:
         return self._paused

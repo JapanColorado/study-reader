@@ -491,9 +491,9 @@ class Utterance:
             return [self]
         k += 1
         head = Utterance(self.text[:k], self.first, self.last, self.rects,
-                         [m for m in self.marks if m[0] < k], 0.0, self.block)
+                         [m for m in self.marks if m[0] < k], 0.0, self.block, self.seq)
         tail = Utterance(self.text[k + 1:], self.first, self.last, self.rects,
-                         [(a - k - 1, b - k - 1, r) for a, b, r in self.marks if a > k], self.pause, self.block)
+                         [(a - k - 1, b - k - 1, r) for a, b, r in self.marks if a > k], self.pause, self.block, self.seq)
         return [head, *tail.split(after)]
 
 

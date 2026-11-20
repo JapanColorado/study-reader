@@ -22,6 +22,7 @@ from claude_agent_sdk import (
     TextBlock,
     delete_session,
     get_session_info,
+    list_sessions,
     query,
 )
 
@@ -242,6 +243,15 @@ def forget_session(session_id: str | None, cwd: str | Path) -> None:
         return
     try:
         delete_session(session_id, directory=str(cwd))
+    except Exception:
+        pass
+
+
+def forget_sessions(cwd: str | Path) -> None:
+    """Delete every session transcript made in a working directory (one of throwaway sessions)."""
+    try:
+        for info in list_sessions(directory=str(cwd), include_worktrees=False):
+            forget_session(info.session_id, cwd)
     except Exception:
         pass
 

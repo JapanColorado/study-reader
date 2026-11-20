@@ -723,7 +723,11 @@ class Database:
 
     def replace_book_file(self, book_id: int, hash: str, path: str, title: str, page_count: int) -> None:
         """Point a book at a new version of its file (a fresh web snapshot), keeping its chats,
-        notes and highlights. Its base session holds the old text, so it is dropped."""
+        notes and highlights. Its base session holds the old text, so it is dropped, as is
+        the old file's read-aloud narration."""
+        with self.conn:
+            self.conn.execute("DELETE FROM narrations WHERE hash=(SELECT hash FROM books WHERE id=?) AND hash<>?",
+                              (book_id, hash))
         self.update_book(
             book_id, hash=hash, path=path, title=title, page_count=page_count,
             base_session_id=None, context_mode=None, opened_at=time.time(),

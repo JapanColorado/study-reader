@@ -26,16 +26,20 @@ REPLIES = [
 ]
 
 
-@pytest.fixture
-def pdf(tmp_path):
+def make_pdf(tmp_path, pages, name="plot.pdf"):
     doc = pymupdf.open()
-    for lines in PAGES:
+    for lines in pages:
         page = doc.new_page(width=400, height=500)
         for k, line in enumerate(lines):
             page.insert_text((40, 100 + 60 * k), line, fontsize=12)
-    path = tmp_path / "plot.pdf"
+    path = tmp_path / name
     doc.save(path)
     return str(path)
+
+
+@pytest.fixture
+def pdf(tmp_path):
+    return make_pdf(tmp_path, PAGES)
 
 
 def narrated(pdf, replies=REPLIES, request=None):
@@ -130,6 +134,46 @@ def test_starting_from_the_view_or_a_word_and_going_back(pdf):
     assert text.before(next(text.all())) is None
 
 
+def test_starting_below_the_last_line_of_the_book_reads_nothing(pdf):
+    text = narrated(pdf)
+    assert list(text.from_view(2, 480)) == []
+
+
+def test_pieces_of_a_split_sentence_keep_their_place(tmp_path):
+    long = "This is a long sentence about many things, and it goes on for quite a while, with several commas in it."
+    path = make_pdf(tmp_path, [["Short one."], [long]])
+    text = narrated(path, ["1| Short one.", "1| " + long])
+    whole = list(text.all())[1]
+    pieces = whole.split()
+    assert len(pieces) > 1 and text.before(pieces[0]).text == "Short one."
+
+
+def test_a_heading_or_caption_is_not_run_into_what_follows(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=500)
+    page.insert_text((40, 80), "Finding Roots", fontsize=20)
+    for k, line in enumerate(["x2 = 4 has two roots, and we", "find them.", "Figure 2 The parabola", "x2 is plotted."]):
+        page.insert_text((40, 140 + 40 * k), line, fontsize=12)
+    path = tmp_path / "h.pdf"
+    doc.save(path)
+    text = narrated(str(path), ["1| Finding Roots\n2| x squared equals 4 has two roots, and we\n3| find them.\n"
+                                "4| Figure 2 The parabola\n5| x squared is plotted."])
+    assert [u.text for u in text.all()] == [
+        "Finding Roots.", "x squared equals 4 has two roots, and we find them.",  # a column break is joined
+        "Figure 2 The parabola.", "x squared is plotted."]
+
+
+def test_failed_pages_are_asked_for_again_on_retry(pdf):
+    asked = []
+    text = narrated(pdf, [None, None, None], request=asked.append)
+    assert text.script(0) is None
+    text.fail(0)
+    assert text.script(0).items and asked == [0]  # read as extracted, not asked for again
+    text.retry()
+    assert text.script(0) is None and asked == [0, 0]
+    assert text.accept(0, text.key(0), REPLIES[0]) and not text.failed
+
+
 def test_stored_narration_is_dropped_when_the_page_text_changed(pdf):
     text = NarratedText(BookText(Document(pdf)), {0: ("stale", REPLIES[0])})
     assert text.script(0).items[1].text == "0 10 20 30"  # no request: as extracted
@@ -141,8 +185,11 @@ def test_database_keeps_narrations_until_the_book_goes(tmp_path, pdf):
     db.set_narration("h1", 0, "k", "1| One.")
     db.set_narration("h1", 0, "k2", "1| Two.")
     assert db.narrations("h1") == {0: ("k2", "1| Two.")} and db.narrations("h2") == {}
-    db.delete_book(book)
+    db.replace_book_file(book, "h2", pdf, "Plot", 3)  # a fresh copy of a web page: another text
     assert db.narrations("h1") == {}
+    db.set_narration("h2", 0, "k", "1| One.")
+    db.delete_book(book)
+    assert db.narrations("h2") == {}
 
 
 def test_render_export_uses_the_narration(pdf):
@@ -306,8 +353,10 @@ def test_preparing_gives_up_after_failures_in_a_row_and_stops_with_the_book(read
     ctl, worker = reading.ctl, reading.worker
     narrator = ctl.narrator
     monkeypatch.setattr(narrator, "GIVE_UP", 2)
-    done = []
+    done, order = [], []
     narrator.prepared.connect(done.append)
+    narrator.prepared.connect(lambda _: order.append("prepared"))
+    narrator.ready.connect(lambda _: order.append("ready"))
     narrator.prepare()
     for _ in range(8):
         reading.app.processEvents()
@@ -315,14 +364,19 @@ def test_preparing_gives_up_after_failures_in_a_row_and_stops_with_the_book(read
         book, page, _ = worker.asked.pop(0)
         worker.narrationFailed.emit(book, page, "offline")
     assert done == [False] and not narrator.preparing and narrator.gave_up
-    narrator.prepare()
-    reading.app.processEvents()
+    assert order[-2:] == ["ready", "prepared"]  # a page reading waits on isn't held up by the news
+    asked = len(worker.asked)
+    narrator.prepare()  # the pages that failed get another go
+    for _ in range(8):
+        reading.app.processEvents()
+    assert {a[1] for a in worker.asked[asked:]} >= {0, 1}
     ctl.set_document(None)
     assert done == [False, False] and worker.stopped == 1 and narrator.text is None
 
 
 def test_the_service_narrates_in_a_session_it_deletes(tmp_path, monkeypatch):
     import asyncio
+    import threading
 
     from study_reader import chat_service, claude_client as cc
 
@@ -336,9 +390,13 @@ def test_the_service_narrates_in_a_session_it_deletes(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cc, "run_turn", run_turn)
     monkeypatch.setattr(cc, "forget_session", lambda sid, cwd: forgotten.append((sid, cwd)))
+    swept = threading.Event()
+    monkeypatch.setattr(cc, "forget_sessions", lambda cwd: (forgotten.append(("all", cwd)), swept.set()))
     service = chat_service.ChatService(lambda *a: events.append(a), tmp_path)
     asyncio.run(service.narrate("h1", 4, "k", ["page"]))
-    asyncio.run(service.narrate("h1", 5, "k", ["bad"]))
+    assert forgotten == [("s1", tmp_path / "narration")]
+    asyncio.run(service.narrate("h1", 5, "k", ["bad"]))  # never said which session it was
+    assert swept.wait(5) and forgotten.pop() == ("all", tmp_path / "narration")
     assert events == [("narrated", "h1", 4, "k", "1| Hello."), ("narrationFailed", "h1", 5, "no login")]
     assert calls[0][1] == {"cwd": tmp_path / "narration", "model": narration.MODEL,
                            "system_prompt": narration.SYSTEM_PROMPT, "thinking": False}

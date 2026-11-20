@@ -93,6 +93,7 @@ class ChatService:
         self._making: asyncio.Semaphore | None = None  # made on the worker's loop
         self._making_tasks: set[asyncio.Task] = set()
         self._narrating: set[asyncio.Task] = set()
+        self._narration_litter = False  # a narration was cut short, leaving its session behind
 
     def forget_base(self, book_id: int) -> None:
         """Drop the cached base session, e.g. after the book's file was replaced."""
@@ -214,18 +215,26 @@ class ChatService:
         task = asyncio.current_task()
         self._narrating.add(task)
         cwd = self.sessions_dir / "narration"
+        tidy = False
         try:
             res = await asyncio.wait_for(
                 cc.run_turn(blocks, cwd=cwd, model=narration.MODEL, system_prompt=narration.SYSTEM_PROMPT,
                             thinking=False),
                 narration.TIMEOUT,
             )
+            tidy = True
             await asyncio.to_thread(cc.forget_session, res.session_id, cwd)
             self.emit("narrated", book, page, key, res.text)
         except Exception as e:
             self.emit("narrationFailed", book, page, str(e) or type(e).__name__)
         finally:
             self._narrating.discard(task)
+            # A turn timed out or cancelled never said which session it was: once no narration
+            # is running, everything left in the folder is one of those.
+            self._narration_litter |= not tidy
+            if self._narration_litter and not self._narrating:
+                self._narration_litter = False
+                threading.Thread(target=cc.forget_sessions, args=(cwd,), daemon=True).start()
 
     def stop_narrating(self) -> None:
         """Cancel the narration requests on their way; they report nothing."""
