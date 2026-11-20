@@ -32,6 +32,8 @@ OPERATOR_COMMANDS = {"cdot": "*", "times": "*", "ast": "*", "div": "/", "%": "%"
 NAME_COMMANDS = {"operatorname", "mathrm", "mathit", "mathbf", "text", "textrm", "mathnormal"}
 NAME_COMMANDS_TOKENS = {"\\" + c for c in NAME_COMMANDS}
 IGNORED = {",", ":", ";", "!", " ", "quad", "qquad", "displaystyle", "textstyle", "limits", "nolimits"}
+# Currency signs in front of an amount, which the calculator (not a quiz answer) reads past: \$8 is 8.
+CURRENCY = {"\\$", "\\textdollar", "\\pounds", "\\textsterling", "\\euro", "\\texteuro", "\\yen", "£", "€", "¥"}
 # Openers of bracketed groups, as {token: (function or "", closing token)}.
 DELIMITERS = {
     "(": ("", ")"), "[": ("", "]"), "\\lbrack": ("", "\\rbrack"), "|": ("abs", "|"), "\\vert": ("abs", "\\vert"),
@@ -237,6 +239,8 @@ class _Parser:
     # -- items ---------------------------------------------------------------------------
     def item(self, out: list[str]) -> None:
         tok = self.take()
+        if self.calculus and tok in CURRENCY:
+            return
         if tok.isdigit() or tok == ".":
             out.append(self.number(tok))
         elif tok.isalpha() and tok.isascii():
@@ -263,8 +267,13 @@ class _Parser:
 
     def number(self, first: str) -> str:
         text = first
-        while (tok := self.peek()) is not None and (tok.isdigit() or tok == "."):
-            text += self.take()
+        while (tok := self.peek()) is not None:
+            if tok.isdigit() or tok == ".":
+                text += self.take()
+            elif self.calculus and "." not in text and (skip := self.thousands()):
+                self.i += skip
+            else:
+                break
         # Scientific notation: 1e5, 2.5e-3 (an e followed by anything else is the constant)
         if self.peek() == "e":
             nxt, after = self.peek(1), self.peek(2)
@@ -275,6 +284,18 @@ class _Parser:
                 self.i += 2
                 text += "e" + nxt + self.number(self.take())
         return text
+
+    def thousands(self) -> int:
+        r"""How many tokens of a thousands separator, 1{,}200 or 1\,200, lie ahead of exactly three
+        digits (0 if none). The calculator's only: a quiz answer is read as the phone reads it."""
+        for sep in (("{", ",", "}"), ("\\,",)):
+            n = len(sep)
+            if tuple(self.peek(k) for k in range(n)) != sep:
+                continue
+            ahead = [self.peek(n + k) for k in range(4)]
+            if all(t is not None and t.isdigit() for t in ahead[:3]) and not (ahead[3] or "").isdigit():
+                return n
+        return 0
 
     def name(self, out: list[str], first: str) -> None:
         name = first

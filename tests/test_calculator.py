@@ -488,3 +488,30 @@ def test_panel_imports_math_keeping_the_draft(tmp_path, monkeypatch):
     assert inputs[-1] == "1+" and panel.calc.variables["v_0"] == 12
     assert math.isclose(panel.calc.compute("P(10)"), 200 * math.exp(0.3))
     assert not panel.import_math(r"y=\frac{1}{\placeholder{}}") and panel.preview_error and inputs[-1] == r"y=\frac{1}{\placeholder{}}"
+
+
+@pytest.mark.parametrize("latex, expr", [
+    (r"p_1=\$8", "p_1=8"),
+    (r"\$8+\$2.50", "8+2.50"),
+    (r"2\cdot\$8", "2*8"),
+    ("€5", "5"),
+    (r"\pounds 3x", "3*x"),
+    (r"p=\$1{,}200", "p=1200"),
+    (r"1{,}234{,}567.25", "1234567.25"),
+    (r"12\,500+1", "12500+1"),
+    (r"2\,x", "2*x"),
+    (r"1{,}20", "1*(,)*20"),  # not a thousands separator: left as it was
+    (r"1.5{,}200", "1.5*(,)*200"),
+])
+def test_calculator_reads_past_currency_signs(latex, expr):
+    assert latex_to_expr(latex, set()) == expr
+    c = Calculator()
+    assert c.evaluate(latex_to_expr(r"p_1=\$8", set())) == ("p_1", 8)
+    assert c.compute("p_1*3") == 24
+
+
+def test_quiz_answers_still_refuse_currency_signs():
+    """Quiz answers are read as the phone reads them (CalcLatex.kt), which knows no currency."""
+    with pytest.raises(LatexError):
+        latex_to_expr(r"\$8")
+    assert latex_to_expr(r"1{,}200") == "1*(,)*200"
