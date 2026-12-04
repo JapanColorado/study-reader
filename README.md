@@ -1,5 +1,9 @@
 # Study Reader
 
+> **Archived in December 2026.** Study Reader has been replaced by Margin, a private web and
+> Android app that combines this reader with a study app. This repository stays as it was left:
+> the code still runs, but it gets no more fixes or releases.
+
 A Linux PDF/EPUB/web-page reader where any selected passage or screenshot region can be sent to a Claude chat. Each passage you ask about gets its own chat, and every chat shares the whole book as context. Quizzes Claude writes become practice questions that come back right before you'd forget them.
 
 ## What it does
